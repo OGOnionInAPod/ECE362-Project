@@ -10,6 +10,15 @@
 
 #include "../dac.pio.h"
 
+#include "../utils/queue.h"
+
+typedef struct {
+    int32_t left;
+    int32_t right;
+} pcm5122_sample_t;
+
+QUEUE(64, pcm5122_sample_t, PCM5122_SAMPLE_QUEUE, 1);
+
 // I2S/TDM (PIO)
 #define PCM5122_WSEL_PIN 3
 #define PCM5122_BCLK_PIN 4
@@ -99,6 +108,11 @@ bool pcm5122_write_register(uint8_t reg, uint8_t value) {
     uint8_t d[2] = { reg, value };
     if (i2c_write_blocking(codec_get_i2c_inst(), PCM5122_I2C_ADDR, d, 2, false) == PICO_ERROR_GENERIC) { return false; }
     return true;
+}
+
+void pcm5122_queue_sample(int32_t left, int32_t right) {
+    pio_sm_put_blocking(PCM5122_PIO_INST, PCM5122_PIO_SM, left);
+    pio_sm_put_blocking(PCM5122_PIO_INST, PCM5122_PIO_SM, right);
 }
 
 void pcm5122_set_output(int32_t left, int32_t right) {

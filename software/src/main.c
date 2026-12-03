@@ -13,6 +13,7 @@
 
 #include "display/display.h"
 
+
 #define I2C_SDA_PIN 10
 #define I2C_SCL_PIN 11
 
@@ -30,6 +31,7 @@ int main() {
     init_uart_irq();
     setbuf(stdout, NULL);
 
+    /*
     if (codec_init()) {
         printf("Audio hardware successfully initialized!\n");
     } else {
@@ -44,7 +46,7 @@ int main() {
     }
 
     start_display();
-
+    */
 
     /* DISPLAY TEST
     start_display();
@@ -110,6 +112,7 @@ int main() {
     // }
     // return 0;
 
+    /*
     
     uint16_t samples[ADS7128_DMA_SAMPLES];
     uint8_t channels[ADS7128_DMA_SAMPLES];
@@ -142,13 +145,12 @@ int main() {
 
         //Print samples for testing
         for (int i = 0; i < ADS7128_DMA_SAMPLES; i++) {
-            printf("Channel %u: %u\n",
-                (unsigned)channels[i],
-                (unsigned)samples[i]);
+            if (channels[i] == 1) {
+                pcm5122_set_output(samples[i] << 19, samples[i] << 19);
+            }
         }
-
-        sleep_ms(500);
     }
+    */
 
     return 0;
 }

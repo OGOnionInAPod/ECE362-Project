@@ -143,10 +143,12 @@ int main() {
             break;
         }
 
-        //Print samples for testing
         for (int i = 0; i < ADS7128_DMA_SAMPLES; i++) {
-            if (channels[i] == 1) {
-                pcm5122_set_output(samples[i] << 19, samples[i] << 19);
+            if (channels[i] != 1) {
+                printf("Unexpected channel: %u\n",
+                    (unsigned)channels[i]);
+            } else {
+                printf("AIN1: %u\n", (unsigned)samples[i]);
             }
         }
     }

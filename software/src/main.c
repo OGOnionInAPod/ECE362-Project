@@ -1,180 +1,158 @@
 #include <stdio.h>
+
 #include "pico/stdlib.h"
-#include <string.h>
-#include "tusb.h"
+#include "hardware/i2c.h"
 
-/* This MIDI example send sequence of note (on/off) repeatedly. To test on PC, you need to install
- * synth software and midi connection management software. On
- * - Linux (Ubuntu): install qsynth, qjackctl. Then connect TinyUSB output port to FLUID Synth input port
- * - Windows: install MIDI-OX
- * - MacOS: SimpleSynth
- */
+#include "uart/uart.h"
 
-//--------------------------------------------------------------------+
-// MACRO CONSTANT TYPEDEF PROTYPES
-//--------------------------------------------------------------------+
+#include "audio/ads7128_dma.h"
 
-/* Blink pattern
- * - 250 ms  : device not mounted
- * - 1000 ms : device mounted
- * - 2500 ms : device is suspended
- */
-enum  {
-  BLINK_NOT_MOUNTED = 250,
-  BLINK_MOUNTED = 1000,
-  BLINK_SUSPENDED = 2500,
+#include "audio/codec.h"
+#include "audio/pcm5122.h"
+#include "audio/ads7128.h"
+
+#include "display/display.h"
+
+
+#define I2C_SDA_PIN 10
+#define I2C_SCL_PIN 11
+
+#define I2C_INST i2c1
+
+static const uint8_t wave[30] = {
+     60,  71,  82,  92, 101, 108, 112, 115, 115, 112,
+    108, 101,  92,  82,  71,  60,  49,  38,  28,  19,
+     12,   8,   5,   5,   8,  12,  19,  28,  38,  49
 };
 
-static uint32_t blink_interval_ms = BLINK_NOT_MOUNTED;
+int main() {
 
-void led_blinking_task(void);
-void midi_task(void);
+    init_uart();
+    init_uart_irq();
+    setbuf(stdout, NULL);
 
-/*------------- MAIN -------------*/
-int main(void) {
-  stdio_init_all();
+    /*
+    if (codec_init()) {
+        printf("Audio hardware successfully initialized!\n");
+    } else {
+        printf("Error initializing audio hardware!\n");
+        return 1; //we don't want to test dma just get out
+    }
 
-#define PICO_DEFAULT_LED_PIN 22 
+    //Initialize DMA for ADC
+    if (!ads7128_dma_init()) {
+        printf("ADC DMA initialization failed\n");
+        return 1;
+    }
 
-#ifdef PICO_DEFAULT_LED_PIN
-  gpio_init(PICO_DEFAULT_LED_PIN);
-  gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
-#endif
+    start_display();
+    */
 
-  // init device stack on configured roothub port
-  tusb_rhport_init_t dev_init = {
-    .role = TUSB_ROLE_DEVICE,
-    .speed = TUSB_SPEED_AUTO
-  };
-  tusb_init(BOARD_TUD_RHPORT, &dev_init);
+    /* DISPLAY TEST
+    start_display();
 
-  while (1) {
-    tud_task(); // tinyusb device task
-    led_blinking_task();
-    midi_task();
-  }
+    int offset = 0;
+
+
+    //initialize I2C communication
+    codec_i2c_init();
+
+    //configure the ADS7128 ADC
+    bool adc_ready = ads7128_init();
+
+    if (adc_ready) {
+        printf("ADC initialized successfully!\n");
+    } else {
+        printf("ADC initialization failed!\n");
+    }
+
+
+    while(1) {
+        // Existing display functionality
+        display_set_amplitudes(wave, offset, 30 - offset);
+        display_set_amplitudes(wave + (30 - offset), 0, offset);
+        offset = (offset + 1) % 30;
+
+        //adc sample acquisition
+        if (adc_ready) {
+            uint16_t sample;
+            uint8_t channel;
+
+            if (ads7128_read_sample(&sample, &channel)) {
+                printf("Channel %u: %u\n",
+                    (unsigned)channel,
+                    (unsigned)sample);
+            } else {
+                printf("ADC sample read failed\n");
+            }
+        }
+
+        sleep_ms(50);
+    }
+    */
+
+
+    // while(1) {
+    //     uint8_t channel;
+    //     uint16_t samples[30];
+    //     uint8_t normalized[30];
+    //     for (int i = 0; i < display_get_bin_count(); i++) {
+    //         ads7128_read_sample(&samples[i], &channel);
+    //         if (channel != 1) {
+    //             i--;
+    //         } else {
+    //             normalized[i] = (uint8_t)(samples[i] * (119.0f/4095.0f));
+    //         }
+    //         pcm5122_set_output(
+    //             samples[i] << 19,
+    //             samples[i] << 19
+    //         );
+    //     }
+    //     display_set_amplitudes(normalized, 0, display_get_bin_count());
+    // }
+    // return 0;
+
+    /*
+    
+    uint16_t samples[ADS7128_DMA_SAMPLES];
+    uint8_t channels[ADS7128_DMA_SAMPLES];
+
+    while (1) {
+
+        //Start collecting ADC samples using DMA
+        if (!ads7128_dma_start()) {
+            printf("DMA start failed\n");
+            break;
+        }
+
+        //Wait for DMA to finish
+        int status;
+        do {
+            status = ads7128_dma_poll();
+        } while (status == 1);
+
+        //Check for successful transfer
+        if (status != 2) {
+            printf("DMA transfer failed\n");
+            break;
+        }
+
+        //Retrieve samples from DMA buffer
+        if (!ads7128_dma_get_samples(samples, channels)) {
+            printf("Failed to retrieve samples\n");
+            break;
+        }
+
+        for (int i = 0; i < ADS7128_DMA_SAMPLES; i++) {
+            if (channels[i] != 1) {
+                printf("Unexpected channel: %u\n",
+                    (unsigned)channels[i]);
+            } else {
+                printf("AIN1: %u\n", (unsigned)samples[i]);
+            }
+        }
+    }
+    */
+
+    return 0;
 }
-
-
-//--------------------------------------------------------------------+
-// Device callbacks
-//--------------------------------------------------------------------+
-
-// Invoked when device is mounted
-void tud_mount_cb(void) {
-  blink_interval_ms = BLINK_MOUNTED;
-}
-
-// Invoked when device is unmounted
-void tud_umount_cb(void) {
-  blink_interval_ms = BLINK_NOT_MOUNTED;
-}
-
-// Invoked when usb bus is suspended
-// remote_wakeup_en : if host allow us  to perform remote wakeup
-// Within 7ms, device must draw an average of current less than 2.5 mA from bus
-void tud_suspend_cb(bool remote_wakeup_en) {
-  (void) remote_wakeup_en;
-  blink_interval_ms = BLINK_SUSPENDED;
-}
-
-// Invoked when usb bus is resumed
-void tud_resume_cb(void) {
-  blink_interval_ms = tud_mounted() ? BLINK_MOUNTED : BLINK_NOT_MOUNTED;
-}
-
-
-static inline uint32_t board_millis(void) {
-  return to_ms_since_boot(get_absolute_time());
-}
-//--------------------------------------------------------------------+
-// MIDI Task
-//--------------------------------------------------------------------+
-
-// Variable that holds the current position in the sequence.
-uint32_t note_pos = 0;
-
-// Store example melody as an array of note values
-const uint8_t note_sequence[] = {
-  74,78,81,86,90,93,98,102,57,61,66,69,73,78,81,85,88,92,97,100,97,92,88,85,81,78,
-  74,69,66,62,57,62,66,69,74,78,81,86,90,93,97,102,97,93,90,85,81,78,73,68,64,61,
-  56,61,64,68,74,78,81,86,90,93,98,102
-};
-
-void midi_task(void)
-{
-  static uint32_t start_ms = 0;
-
-  uint8_t const cable_num = 0; // MIDI jack associated with USB endpoint
-  uint8_t const channel   = 0; // 0 for channel 1
-
-  // The MIDI interface always creates input and output port/jack descriptors
-  // regardless of these being used or not. Therefore incoming traffic should be read
-  // (possibly just discarded) to avoid the sender blocking in IO
-  while (tud_midi_available()) {
-    uint8_t packet[4];
-    tud_midi_packet_read(packet);
-  }
-
-  // send note periodically
-  if (board_millis() - start_ms < 286) {
-    return; // not enough time
-  }
-  start_ms += 286;
-
-  // Previous positions in the note sequence.
-  int previous = (int) (note_pos - 1);
-
-  // If we currently are at position 0, set the
-  // previous position to the last note in the sequence.
-  if (previous < 0) {
-    previous = sizeof(note_sequence) - 1;
-  }
-
-  // Send Note On for current position at full velocity (127) on channel 1.
-  uint8_t note_on[3] = { 0x90 | channel, note_sequence[note_pos], 127 };
-  tud_midi_stream_write(cable_num, note_on, 3);
-
-  // Send Note Off for previous note.
-  uint8_t note_off[3] = { 0x80 | channel, note_sequence[previous], 0};
-  tud_midi_stream_write(cable_num, note_off, 3);
-
-  // Increment position
-  note_pos++;
-
-  // If we are at the end of the sequence, start over.
-  if (note_pos >= sizeof(note_sequence)) {
-    note_pos = 0;
-  }
-}
-
-//--------------------------------------------------------------------+
-// BLINKING TASK
-//--------------------------------------------------------------------+
-void led_blinking_task(void)
-{
-  static uint32_t start_ms = 0;
-  static bool led_state = false;
-
-  // Blink every interval ms
-  if (board_millis() - start_ms < blink_interval_ms) return; // not enough time
-  start_ms += blink_interval_ms;
-
-#ifdef PICO_DEFAULT_LED_PIN
-  gpio_put(PICO_DEFAULT_LED_PIN, led_state);
-#endif
-  led_state = 1 - led_state; // toggle
-}
-
-// int main() {
-
-//     init_uart();
-//     init_uart_irq();
-//     setbuf(stdout, NULL);
-
-//     lcd_init();
-
-//     display_loop();
-
-//     return 0;
-// }

@@ -3,7 +3,7 @@
 #include <math.h>
 
 #include "../audio/ads7128.h"
-#include "../audio/codec_i2c.h"
+#include "../audio/codec.h"
 #include "../display/display.h"
 
 #include "fft.h"

@@ -115,7 +115,7 @@ int get_midi_key_from_frequency(float frequency) {
 }
 
 int get_midi_velocity_from_fft(int position, uint8_t * bars) { 
-  if (bars[position] < 2) { // pass noise threshold to be a key thats "on"
+  if (bars[position] < VELOCITY_THRESHOLD) { // pass noise threshold to be a key thats "on"
     return -1;
   }
   return (bars[position] * 127) / 115; // bars is out of 115, but midi vel range is 0-127
@@ -125,6 +125,7 @@ void midi_task(uint8_t *bars)
 {
   uint8_t const cable_num = 0; // MIDI jack associated with USB endpoint
   uint8_t const channel   = 0; // 0 for channel 1
+  char note_states[128]; // midi keys are 0-128
 
   // The MIDI interface always creates input and output port/jack descriptors
   // regardless of these being used or not. Therefore incoming traffic should be read
@@ -141,14 +142,20 @@ void midi_task(uint8_t *bars)
     int curr_key = get_midi_key_from_frequency(curr_frequency);
     int curr_velocity = get_midi_velocity_from_fft(i, bars);
 
+    if (curr_key == -1) continue;
+
     // Send Note On for current key on channel 1 with given velocity
-    if (curr_velocity >= 0 && curr_key != -1) {
+    if (curr_velocity >= 0) {
+      note_states[curr_key] = 1;
       uint8_t note_on[3] = {0x90 | channel, curr_key, curr_velocity};
       tud_midi_stream_write(cable_num, note_on, 3); // cable, buf, buffsize
-    } else if (curr_key != -1) {
-    // Send Note Off for other keys 
-      uint8_t note_off[3] = {0x80 | channel, curr_key, 0};
-      tud_midi_stream_write(cable_num, note_off, 3);
+    } else {
+      // Send Note Off for other keys 
+      if (note_states[curr_key]) {
+        uint8_t note_off[3] = {0x80 | channel, curr_key, 0};
+        tud_midi_stream_write(cable_num, note_off, 3);
+        note_states[curr_key] = 0;
+      }
     }
   }
 }

@@ -5,25 +5,18 @@
 
 #include "uart/uart.h"
 
-#include "audio/ads7128_dma.h"
-
 #include "audio/codec.h"
 #include "audio/pcm5122.h"
 #include "audio/ads7128.h"
 
-#include "display/display.h"
+#include "fft/fft.h"
 
+#include "display/display.h"
 
 #define I2C_SDA_PIN 10
 #define I2C_SCL_PIN 11
 
 #define I2C_INST i2c1
-
-static const uint8_t wave[30] = {
-     60,  71,  82,  92, 101, 108, 112, 115, 115, 112,
-    108, 101,  92,  82,  71,  60,  49,  38,  28,  19,
-     12,   8,   5,   5,   8,  12,  19,  28,  38,  49
-};
 
 int main() {
 
@@ -31,7 +24,10 @@ int main() {
     init_uart_irq();
     setbuf(stdout, NULL);
 
-    /*
+    start_display();
+
+    sleep_ms(1000);
+
     if (codec_init()) {
         printf("Audio hardware successfully initialized!\n");
     } else {
@@ -40,119 +36,44 @@ int main() {
     }
 
     //Initialize DMA for ADC
-    if (!ads7128_dma_init()) {
+    if (!ads7128_start_sampling()) {
         printf("ADC DMA initialization failed\n");
         return 1;
     }
 
-    start_display();
-    */
+    static uint16_t samples[FFT_SIZE];          // whatever fft_compute_bars expects
 
-    /* DISPLAY TEST
-    start_display();
+    uint32_t blocks_seen = 0;
 
-    int offset = 0;
+    while (1)
+    {
+        uint32_t done;
+        while ((done = ads7128_get_block_counter()) == blocks_seen)
+        {
+            tight_loop_contents();
+        }
 
+        // Display/FFT only needs the newest data. Skip anything older.
+        blocks_seen = done;
+        uint32_t newest = done - 1; // last fully written block
 
-    //initialize I2C communication
-    codec_i2c_init();
+        const uint8_t *raw = &ads7128_sample_buffer[(newest % ADS7128_BLOCK_COUNT) * ADS7128_BLOCK_SIZE_BYTES];
+        for (size_t i = 0; i < ADS7128_BLOCK_SIZE; i++)
+        {
+            uint16_t r = ((uint16_t)raw[2 * i] << 8) | raw[2 * i + 1];
+            samples[i] = r >> 4; // 12-bit value, 0..4095, channel ID stripped
+        }
 
-    //configure the ADS7128 ADC
-    bool adc_ready = ads7128_init();
+        // The DMA may have lapped us while we copied
+        if (ads7128_get_block_counter() - newest >= ADS7128_BLOCK_COUNT)
+        {
+            continue; // copy was clobbered, discard it
+        }
 
-    if (adc_ready) {
-        printf("ADC initialized successfully!\n");
-    } else {
-        printf("ADC initialization failed!\n");
+        uint8_t bars[NUM_BARS];
+        fft_compute_bars(samples, bars);
+        display_set_amplitudes(bars, 0, NUM_BARS);
     }
-
-
-    while(1) {
-        // Existing display functionality
-        display_set_amplitudes(wave, offset, 30 - offset);
-        display_set_amplitudes(wave + (30 - offset), 0, offset);
-        offset = (offset + 1) % 30;
-
-        //adc sample acquisition
-        if (adc_ready) {
-            uint16_t sample;
-            uint8_t channel;
-
-            if (ads7128_read_sample(&sample, &channel)) {
-                printf("Channel %u: %u\n",
-                    (unsigned)channel,
-                    (unsigned)sample);
-            } else {
-                printf("ADC sample read failed\n");
-            }
-        }
-
-        sleep_ms(50);
-    }
-    */
-
-
-    // while(1) {
-    //     uint8_t channel;
-    //     uint16_t samples[30];
-    //     uint8_t normalized[30];
-    //     for (int i = 0; i < display_get_bin_count(); i++) {
-    //         ads7128_read_sample(&samples[i], &channel);
-    //         if (channel != 1) {
-    //             i--;
-    //         } else {
-    //             normalized[i] = (uint8_t)(samples[i] * (119.0f/4095.0f));
-    //         }
-    //         pcm5122_set_output(
-    //             samples[i] << 19,
-    //             samples[i] << 19
-    //         );
-    //     }
-    //     display_set_amplitudes(normalized, 0, display_get_bin_count());
-    // }
-    // return 0;
-
-    /*
-    
-    uint16_t samples[ADS7128_DMA_SAMPLES];
-    uint8_t channels[ADS7128_DMA_SAMPLES];
-
-    while (1) {
-
-        //Start collecting ADC samples using DMA
-        if (!ads7128_dma_start()) {
-            printf("DMA start failed\n");
-            break;
-        }
-
-        //Wait for DMA to finish
-        int status;
-        do {
-            status = ads7128_dma_poll();
-        } while (status == 1);
-
-        //Check for successful transfer
-        if (status != 2) {
-            printf("DMA transfer failed\n");
-            break;
-        }
-
-        //Retrieve samples from DMA buffer
-        if (!ads7128_dma_get_samples(samples, channels)) {
-            printf("Failed to retrieve samples\n");
-            break;
-        }
-
-        for (int i = 0; i < ADS7128_DMA_SAMPLES; i++) {
-            if (channels[i] != 1) {
-                printf("Unexpected channel: %u\n",
-                    (unsigned)channels[i]);
-            } else {
-                printf("AIN1: %u\n", (unsigned)samples[i]);
-            }
-        }
-    }
-    */
 
     return 0;
 }

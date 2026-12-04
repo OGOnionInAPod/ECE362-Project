@@ -1,8 +1,10 @@
 #include "ads7128.h"
 
 #include <stddef.h>
+#include <pico/stdlib.h>
 
 #include "hardware/i2c.h"
+#include "hardware/dma.h"
 
 #include "codec.h"
 
@@ -14,13 +16,21 @@
 #define ADS7128_READ_OPCODE  0x10
 #define ADS7128_REG_CHANNEL_SEL 0x11
 
-
 #define ADS7128_REG_SEQUENCE_CFG 0x10 //sequence configuration register (SEQUENCE_CFG)
 #define ADS7128_REG_PIN_CFG 0x05 //pin configuration reg address (PIN_CFG)
 #define ADS7128_REG_AUTO_SEQ_CH_SEL 0x12 //channel selection reg address 
 #define ADS7128_REG_DATA_CFG 0x02 //data configuration reg address
 #define ADS7128_APPEND_CHANNEL_ID 0x10
 
+static int sample_pacing_timer;
+static int sample_pacing_channel;
+static int sample_transfer_channel;
+
+static const uint32_t I2C_READ_COMMAND = (1u << 8);
+
+static volatile uint32_t block_counter = 0;
+
+uint8_t ads7128_sample_buffer[ADS7128_RAW_BUFFER_SIZE] __attribute__((aligned(ADS7128_RAW_BUFFER_SIZE)));
 
 bool ads7128_write_register(uint8_t reg, uint8_t value) {
 
@@ -103,62 +113,81 @@ bool ads7128_init(void) {
     return true;
 }
 
+volatile uint32_t ads7128_get_block_counter() {
+    return block_counter;
+}
 
-bool ads7128_read_sample(uint16_t *sample, uint8_t *channel) { //Retrieve one 12-bit conversion result
-    if (sample == NULL || channel == NULL) {
+void ads7128_block_complete_isr() {
+    dma_irqn_acknowledge_channel(1, sample_transfer_channel);
+    block_counter++;
+}
+
+bool ads7128_start_sampling() {
+    if ((sample_pacing_timer = dma_claim_unused_timer(false)) == -1) {
+        return false;
+    }
+    if ((sample_pacing_channel = dma_claim_unused_channel(false)) == -1) {
+        dma_timer_unclaim(sample_pacing_timer);
+        return false;
+    }
+    if ((sample_transfer_channel = dma_claim_unused_channel(false)) == -1) {
+        dma_timer_unclaim(sample_pacing_timer);
+        dma_channel_unclaim(sample_pacing_channel);
         return false;
     }
 
-    uint8_t data[2] = {0}; //create empty 2-byte array to store adc conversion data
+    i2c_hw_t * i2c_inst = i2c_get_hw(codec_get_i2c_inst());
+    i2c_inst->enable = 0; // Disable to configure
 
-    //read two bytes of ADC conversion data
-    int result = i2c_read_blocking(codec_get_i2c_inst(), ADS7128_ADDR, data, 2, false);
+    i2c_inst->tar = ADS7128_ADDR; // Set target address
+    i2c_inst->dma_cr = I2C_IC_DMA_CR_RDMAE_BITS | I2C_IC_DMA_CR_TDMAE_BITS; // Enables DMA for reception and transmission
+    i2c_inst->dma_tdlr = 4;  // Max number of queued transactions before no more is requested. Just a small value lets it queue a lil
+    i2c_inst->dma_rdlr = 0;  // Max number of queued transactions allowed to accumulate in the fifo
 
-    if (result != 2) {
-        return false;
-    }
+    i2c_inst->enable = 1; // Re-enable
 
-    //extract the 12-bit adc result
-    *sample = ((uint16_t)data[0] << 4) | (data[1] >> 4); //is this way bc i2c is MSB-first so data[0] is MSB
+    // This timer will pace the start of each transfer. 150MHz / 48kHz = 3125
+    // Ie performing a transfer every 3125 cycles gives us a 48kHz sampling rate.
+    // By clocking at twice this rate, we perform the two transfers required to
+    // get a sample every 48kHz, giving us the desired sampling rate.
+    dma_timer_set_fraction(sample_pacing_timer, 2, 3125);
 
-    //extract 4-bit channel identifier, will let us know what channel by number result
-    //A0 - 0 A1 - 1 A2 - 2
-    *channel = data[1] & 0x0F; 
+    // This channel uses the timer above to issue a read command at the appropriate rate to achieve
+    // a 48kHz sampling rate
+    dma_channel_config_t sample_pacing_config = dma_channel_get_default_config(sample_pacing_channel);
+    channel_config_set_transfer_data_size(&sample_pacing_config, DMA_SIZE_32);
+    channel_config_set_write_increment(&sample_pacing_config, false);
+    channel_config_set_read_increment(&sample_pacing_config, false);
+    channel_config_set_dreq(&sample_pacing_config, dma_get_timer_dreq(sample_pacing_timer));
+    dma_channel_configure(sample_pacing_channel, &sample_pacing_config,
+        &(codec_get_i2c_inst()->hw->data_cmd),
+        &I2C_READ_COMMAND,
+        dma_encode_endless_transfer_count(),
+        false
+    );
+
+    // This channel moves data out of the I2C fifo and into memory (ie it reads the sample).
+    // This one is paced at the speed of the peripheral rather than a timer, so the dreq
+    // is different
+    dma_channel_config_t sample_transfer_config = dma_channel_get_default_config(sample_transfer_channel);
+    channel_config_set_transfer_data_size(&sample_transfer_config, DMA_SIZE_8);
+    channel_config_set_read_increment(&sample_transfer_config, false);
+    channel_config_set_write_increment(&sample_transfer_config, true);
+    channel_config_set_ring(&sample_transfer_config, true, ADS7128_RAW_BUFFER_SIZE_POWER);
+    channel_config_set_dreq(&sample_transfer_config, i2c_get_dreq(codec_get_i2c_inst(), false));
+    dma_channel_configure(sample_transfer_channel, &sample_transfer_config,
+        &ads7128_sample_buffer,
+        &(codec_get_i2c_inst()->hw->data_cmd),
+        dma_encode_transfer_count_with_self_trigger(ADS7128_BLOCK_SIZE_BYTES),
+        false
+    );
+
+    irq_set_exclusive_handler(DMA_IRQ_1, ads7128_block_complete_isr);
+    dma_channel_set_irq1_enabled(sample_transfer_channel, true);
+    irq_set_enabled(DMA_IRQ_1, true);
+
+    dma_channel_start(sample_transfer_channel);
+    dma_channel_start(sample_pacing_channel);
 
     return true;
 }
-
-
-
-#define ADS7128_BURST_MAX_SAMPLES 64
-
-bool ads7128_read_samples(uint16_t *samples, uint8_t *channels, size_t count) { //read multiple ADC samples
-
-    if (samples == NULL || channels == NULL || count == 0 || count > ADS7128_BURST_MAX_SAMPLES) {
-        return false;
-    }
-
-    //each ADC conversion produces 2 bytes
-    uint8_t raw[ADS7128_BURST_MAX_SAMPLES * 2]; //so make an array that handles max count for our max samples of 64
-
-    //read multiple conversions in one I2C transaction
-    int result = i2c_read_blocking(codec_get_i2c_inst(), ADS7128_ADDR, raw, count * 2, false);
-
-    if (result != (int)(count * 2)) {
-        return false;
-    }
-
-    //decode each 16-bit conversion frame
-    for (size_t i = 0; i < count; i++) { //extract each sample and its channel
-
-        uint8_t high = raw[i * 2];
-        uint8_t low  = raw[i * 2 + 1];
-
-        samples[i] = ((uint16_t)high << 4) | (low >> 4);
-
-        channels[i] = low & 0x0F;
-    }
-
-    return true;
-}
-

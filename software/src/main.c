@@ -18,7 +18,8 @@
 
 #define I2C_INST i2c1
 
-int main() {
+int main()
+{
 
     init_uart();
     init_uart_irq();
@@ -26,50 +27,69 @@ int main() {
 
     start_display();
 
-    sleep_ms(1000);
-
-    if (codec_init()) {
+    if (codec_init())
+    {
         printf("Audio hardware successfully initialized!\n");
-    } else {
+    }
+    else
+    {
         printf("Error initializing audio hardware!\n");
-        return 1; //we don't want to test dma just get out
+        return 1; // we don't want to test dma just get out
     }
 
-    //Initialize DMA for ADC
-    if (!ads7128_start_sampling()) {
+    pcm5122_stream_start();
+    pcm5122_reprime();
+
+    // Initialize DMA for ADC
+    if (!ads7128_start_sampling())
+    {
         printf("ADC DMA initialization failed\n");
         return 1;
     }
 
-    static uint16_t samples[FFT_SIZE];          // whatever fft_compute_bars expects
+    static uint16_t samples[FFT_SIZE];
 
-    uint32_t blocks_seen = 0;
+    uint32_t blocks_seen = ads7128_get_block_counter();
 
     while (1)
     {
-        uint32_t done;
-        while ((done = ads7128_get_block_counter()) == blocks_seen)
+        uint32_t done = ads7128_get_block_counter();
+        if (done == blocks_seen)
         {
             tight_loop_contents();
+            continue;
         }
 
-        // Display/FFT only needs the newest data. Skip anything older.
-        blocks_seen = done;
-        uint32_t newest = done - 1; // last fully written block
-
-        const uint8_t *raw = &ads7128_sample_buffer[(newest % ADS7128_BLOCK_COUNT) * ADS7128_BLOCK_SIZE_BYTES];
-        for (size_t i = 0; i < ADS7128_BLOCK_SIZE; i++)
+        // Fell too far behind: the oldest unread data is gone. Resync and re-prime.
+        if (done - blocks_seen >= ADS7128_BLOCK_COUNT)
         {
-            uint16_t r = ((uint16_t)raw[2 * i] << 8) | raw[2 * i + 1];
-            samples[i] = r >> 4; // 12-bit value, 0..4095, channel ID stripped
+            blocks_seen = done - 1;
+            pcm5122_reprime();
         }
 
-        // The DMA may have lapped us while we copied
-        if (ads7128_get_block_counter() - newest >= ADS7128_BLOCK_COUNT)
+        // Pass through EVERY pending block, so audio never skips even if the FFT was slow.
+        while (blocks_seen != done)
         {
-            continue; // copy was clobbered, discard it
+            const uint8_t *raw = &ads7128_sample_buffer[(blocks_seen % ADS7128_BLOCK_COUNT) * ADS7128_BLOCK_SIZE_BYTES];
+            for (size_t i = 0; i < ADS7128_BLOCK_SIZE; i++)
+            {
+                uint16_t r = ((uint16_t)raw[2 * i] << 8) | raw[2 * i + 1];
+                uint16_t s = r >> 4;
+                samples[i] = s; // last block ends up here for the FFT
+                uint32_t v = (uint32_t)(((int32_t)s - 2048) * (1 << 19));
+                pcm5122_sample_buffer[2 * dac_wr] = v;
+                pcm5122_sample_buffer[2 * dac_wr + 1] = v;
+                dac_wr = (dac_wr + 1) & PCM5122_RING_MASK;
+            }
+            blocks_seen++;
         }
 
+        // Safety: if the write pointer drifted out of a sane window, re-prime (causes a click)
+        uint32_t lead = (dac_wr - pcm5122_rd_frame()) & PCM5122_RING_MASK;
+        if (lead < 256 || lead > PCM5122_RING_FRAMES - 256)
+            pcm5122_reprime();
+
+        // FFT/display last. Blocks that arrive meanwhile get passed through next iteration.
         uint8_t bars[NUM_BARS];
         fft_compute_bars(samples, bars);
         display_set_amplitudes(bars, 0, NUM_BARS);

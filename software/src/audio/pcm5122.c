@@ -12,13 +12,6 @@
 
 #include "../utils/queue.h"
 
-typedef struct {
-    int32_t left;
-    int32_t right;
-} pcm5122_sample_t;
-
-QUEUE(64, pcm5122_sample_t, PCM5122_SAMPLE_QUEUE, 1);
-
 // I2S/TDM (PIO)
 #define PCM5122_WSEL_PIN 3
 #define PCM5122_BCLK_PIN 4
@@ -31,7 +24,7 @@ QUEUE(64, pcm5122_sample_t, PCM5122_SAMPLE_QUEUE, 1);
 #define PCM5122_PIO_INST pio1
 #define PCM5122_PIO_SM 0
 
-static int32_t output[2] = {0};
+int32_t pcm5122_sample_buffer[2*PCM5122_RING_FRAMES] __attribute__((aligned(PCM5122_RING_BYTES)));
 
 bool pcm5122_init() {
     for (uint i = 0; i < count_of(daci2s_program_instructions); i++) {
@@ -68,33 +61,6 @@ bool pcm5122_init() {
 
     sleep_ms(200); // Should be more than enough for device startup
 
-    int channel = dma_claim_unused_channel(true);
-    dma_channel_config_t dma_config = dma_channel_get_default_config(channel);
-
-    /*
-     * Total payload is 2 32-bit signed integers (left/right channels).
-     * 64 total bits aka 8 bytes of data. 8 byte transfer requires the
-     * lower 3 bits to change so we set a three bit ring, increment the
-     * read address, and start an endless transfer. Behavior is that
-     * the output is the last provided sample. DAC needs PIO clock to
-     * maintain PLL lock so sending most recent sample repeatedly is
-     * better than filling empty space with zero bytes.
-     */
-    channel_config_set_transfer_data_size(&dma_config, DMA_SIZE_32);
-    channel_config_set_ring(&dma_config, false, 3);
-    channel_config_set_read_increment(&dma_config, DMA_ADDRESS_UPDATE_INCREMENT);
-    channel_config_set_write_increment(&dma_config, DMA_ADDRESS_UPDATE_NONE);
-
-    // Pace transfers with the PIO FIFO (TX)
-    channel_config_set_dreq(&dma_config, pio_get_dreq(PCM5122_PIO_INST, PCM5122_PIO_SM, true));
-
-    dma_channel_configure(channel, &dma_config,
-        &PCM5122_PIO_INST->txf[PCM5122_PIO_SM],
-        output,
-        dma_encode_transfer_count_with_self_trigger(2),
-        true
-    );
-
     return true;
 }
 
@@ -110,12 +76,25 @@ bool pcm5122_write_register(uint8_t reg, uint8_t value) {
     return true;
 }
 
-void pcm5122_queue_sample(int32_t left, int32_t right) {
-    pio_sm_put_blocking(PCM5122_PIO_INST, PCM5122_PIO_SM, left);
-    pio_sm_put_blocking(PCM5122_PIO_INST, PCM5122_PIO_SM, right);
+void pcm5122_stream_start(void) {
+    dac_ch = dma_claim_unused_channel(true);
+    dma_channel_config c = dma_channel_get_default_config(dac_ch);
+    channel_config_set_transfer_data_size(&c, DMA_SIZE_32);
+    channel_config_set_read_increment(&c, true);
+    channel_config_set_write_increment(&c, false);
+    channel_config_set_ring(&c, false, 14);         // log2(16384), wraps the READ address
+    channel_config_set_dreq(&c, pio_get_dreq(PCM5122_PIO_INST, PCM5122_PIO_SM, true));
+    dma_channel_configure(dac_ch, &c,
+        &PCM5122_PIO_INST->txf[PCM5122_PIO_SM],
+        pcm5122_sample_buffer,
+        dma_encode_endless_transfer_count(),
+        true);
 }
 
-void pcm5122_set_output(int32_t left, int32_t right) {
-    output[0] = left;
-    output[1] = right;
+uint32_t pcm5122_rd_frame(void) {
+    return ((dma_hw->ch[dac_ch].read_addr - (uint32_t)pcm5122_sample_buffer) >> 3) & PCM5122_RING_MASK;
+}
+
+void pcm5122_reprime(void) {
+    dac_wr = (pcm5122_rd_frame() + PCM5122_LEAD) & PCM5122_RING_MASK;
 }

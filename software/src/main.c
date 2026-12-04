@@ -9,9 +9,9 @@
 #include "audio/pcm5122.h"
 #include "audio/ads7128.h"
 
-#include "fft/fft.h"
-
 #include "display/display.h"
+#include "midi/midi.h"
+#include "fft/fft.h"
 
 #define I2C_SDA_PIN 10
 #define I2C_SCL_PIN 11
@@ -24,6 +24,7 @@ int main()
     init_uart();
     init_uart_irq();
     setbuf(stdout, NULL);
+    midi_init();
 
     start_display();
 
@@ -82,9 +83,11 @@ int main()
                 dac_wr = (dac_wr + 1) & PCM5122_RING_MASK;
             }
             blocks_seen++;
+
         }
 
-        // Safety: if the write pointer drifted out of a sane window, re-prime (causes a click)
+        midi_poll();
+
         uint32_t lead = (dac_wr - pcm5122_rd_frame()) & PCM5122_RING_MASK;
         if (lead < 256 || lead > PCM5122_RING_FRAMES - 256)
             pcm5122_reprime();
@@ -93,6 +96,7 @@ int main()
         uint8_t bars[NUM_BARS];
         fft_compute_bars(samples, bars);
         display_set_amplitudes(bars, 0, NUM_BARS);
+        midi_task(bars);
     }
 
     return 0;

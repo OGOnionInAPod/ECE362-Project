@@ -12,7 +12,7 @@
 #include "audio/ads7128.h"
 
 #include "display/display.h"
-
+#include "midi/midi.h"
 
 #define I2C_SDA_PIN 10
 #define I2C_SCL_PIN 11
@@ -30,8 +30,8 @@ int main() {
     init_uart();
     init_uart_irq();
     setbuf(stdout, NULL);
+    midi_init();
 
-    /*
     if (codec_init()) {
         printf("Audio hardware successfully initialized!\n");
     } else {
@@ -46,7 +46,8 @@ int main() {
     }
 
     start_display();
-    */
+
+    // TODO add midi_task after FFT is ready, and midi_poll in the usual polling loop
 
     /* DISPLAY TEST
     start_display();

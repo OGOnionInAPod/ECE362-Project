@@ -1,41 +1,41 @@
 #include <stdio.h>
 #include "pico/stdlib.h"
 #include <math.h>
-#include "tusb.h"
+#include "midi.h"
 #include "fft/fft.h"
+#include "tusb.h"
 
-//--------------------------------------------------------------------+
-// MACRO CONSTANT TYPEDEF PROTYPES
-//--------------------------------------------------------------------+
 
-/* Blink pattern
- * - 250 ms  : device not mounted
- * - 1000 ms : device mounted
- * - 2500 ms : device is suspended
- */
-enum  {
-  BLINK_NOT_MOUNTED = 250,
-  BLINK_MOUNTED = 1000,
-  BLINK_SUSPENDED = 2500,
-};
 
 static uint32_t blink_interval_ms = BLINK_NOT_MOUNTED;
 
-void led_blinking_task(void);
-void midi_task(void);
+//--------------------------------------------------------------------+
+// BLINKING TASK
+//--------------------------------------------------------------------+
+static inline uint32_t board_millis(void) {
+  return to_ms_since_boot(get_absolute_time());
+}
 
-#define SAMPLE_FREQUENCY 48000 
+void led_blinking_task(void)
+{
+  static uint32_t start_ms = 0;
+  static bool led_state = false;
 
-/*------------- MAIN -------------*/
-int def_not_main_yet(void) {
-  stdio_init_all();
+  // Blink every interval ms
+  if (board_millis() - start_ms < blink_interval_ms) return; // not enough time
+  start_ms += blink_interval_ms;
 
-#define PICO_DEFAULT_LED_PIN 22 
+  gpio_put(LED_PIN_1, led_state);
+  led_state = 1 - led_state; // toggle
+}
+ 
+//--------------------------------------------------------------------+
+// MIDI TASKS
+//--------------------------------------------------------------------+
 
-#ifdef PICO_DEFAULT_LED_PIN
-  gpio_init(PICO_DEFAULT_LED_PIN);
-  gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
-#endif
+void midi_init(void) {
+  gpio_init(LED_PIN_1);
+  gpio_set_dir(LED_PIN_1, GPIO_OUT);
 
   // init device stack on configured roothub port
   tusb_rhport_init_t dev_init = {
@@ -43,11 +43,21 @@ int def_not_main_yet(void) {
     .speed = TUSB_SPEED_AUTO
   };
   tusb_init(BOARD_TUD_RHPORT, &dev_init);
+}
 
-  while (1) {
+void midi_poll(void) {
     tud_task(); // tinyusb device task
     led_blinking_task();
-    midi_task();
+}
+
+/*------------- MAIN -------------*/
+int def_not_main_yet(void) {
+  stdio_init_all();
+  midi_init();
+
+  while (1) {
+    midi_poll();
+    // midi_task(); //  used to be used in midi poll, but after modification, it should be chanied after the FFT call
   }
 }
 
@@ -80,25 +90,19 @@ void tud_resume_cb(void) {
 }
 
 
-static inline uint32_t board_millis(void) {
-  return to_ms_since_boot(get_absolute_time());
-}
+
 //--------------------------------------------------------------------+
 // MIDI Task
 //--------------------------------------------------------------------+
 
 // Variable that holds the current position in the sequence.
 
+// approx sample frequency from FFT calcs
 float get_frequency(int position) {
   return SAMPLE_FREQUENCY * BIN_EDGES[position];
 }
 
-int get_midi_key_from_frequency(int position, float frequency) {
-  // check if the key is above noise threshold
-  if (bars[position] < 3) {
-    return -1;
-  }
-
+int get_midi_key_from_frequency(float frequency) {
   // Valid MIDI note range: C-1 (8.18 Hz) to G9 (12543.85 Hz)
   if (frequency < 8.0f || frequency > 12543.85f) {
     return -1;
@@ -110,6 +114,13 @@ int get_midi_key_from_frequency(int position, float frequency) {
     return -1;
   }
   return key;
+}
+
+int get_midi_velocity_from_fft(int position) { 
+  if (bars[position] < 2) { // pass noise threshold to be a key thats "on"
+    return -1;
+  }
+  return (bars[position] * 127) / 115; // bars is out of 115, but midi vel range is 0-127
 }
 
 void midi_task(void)
@@ -125,36 +136,21 @@ void midi_task(void)
     tud_midi_packet_read(packet);
   }
 
+  // loop over all the FFT output (visualized), and then for each one that
+  // that has a value, send it out on the MIDI stream
   for (int i = 0; i < FFT_SIZE; i++) {
     float curr_frequency = get_frequency(i);
-    int curr_key = get_midi_key_from_frequency(i, curr_frequency);
+    int curr_key = get_midi_key_from_frequency(curr_frequency);
+    int curr_velocity = get_midi_velocity_from_fft(i);
 
-    // Send Note On for current key at full velocity (127) on channel 1.
-    if (curr_key != -1) {
-      uint8_t note_on[3] = {0x90 | channel, curr_key, 127};
+    // Send Note On for current key on channel 1 with given velocity
+    if (curr_velocity >= 0 && curr_key != -1) {
+      uint8_t note_on[3] = {0x90 | channel, curr_key, curr_velocity};
       tud_midi_stream_write(cable_num, note_on, 3); // cable, buf, buffsize
     } else {
-    // Send Note Off for previous note.
+    // Send Note Off for other keys 
       uint8_t note_off[3] = {0x80 | channel, curr_key, 0};
       tud_midi_stream_write(cable_num, note_off, 3);
     }
   }
-}
-
-//--------------------------------------------------------------------+
-// BLINKING TASK
-//--------------------------------------------------------------------+
-void led_blinking_task(void)
-{
-  static uint32_t start_ms = 0;
-  static bool led_state = false;
-
-  // Blink every interval ms
-  if (board_millis() - start_ms < blink_interval_ms) return; // not enough time
-  start_ms += blink_interval_ms;
-
-#ifdef PICO_DEFAULT_LED_PIN
-  gpio_put(PICO_DEFAULT_LED_PIN, led_state);
-#endif
-  led_state = 1 - led_state; // toggle
 }
